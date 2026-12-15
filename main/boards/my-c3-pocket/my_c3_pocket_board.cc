@@ -161,4 +161,162 @@ private:
             ly += bounce; ry += bounce;
         } else if (face == FACE_SURPRISED) {
             ew = 30; eh = 34; rad = 10;
-        } else if (face == FACE
+        } else if (face == FACE_THINKING) {
+            int scan = (int)(sinf(t_ms / 300.0f) * 7.0f);
+            lx += scan; rx += scan;
+            ly -= 6; ry -= 6;
+            ew = 22; eh = 22;
+        }
+
+        if (face == FACE_LOVING || face == FACE_HAPPY) {
+            DrawHappyArc(lx, ly);
+            DrawHappyArc(rx, ry);
+            if (face == FACE_LOVING) {
+                for (int i = 0; i < 3; i++) {
+                    int bxL = (lx - 16) + i * 5;
+                    DrawLine(bxL, ly + 8, bxL - 3, ly + 15, 2, 1);
+                    int bxR = (rx + 6) + i * 5;
+                    DrawLine(bxR, ry + 8, bxR + 3, ry + 15, 2, 1);
+                }
+            }
+        } else if (face == FACE_SLEEPY) {
+            FillRect(lx - 13, ly + 2, 26, 3, 0, 1);
+            FillRect(rx - 13, ry + 2, 26, 3, 0, 1);
+            int d = (t_ms / 260) % 6;
+            // Floating "Z"
+            DrawLine(110, 10 - d, 118, 10 - d, 2, 1);
+            DrawLine(118, 10 - d, 110, 18 - d, 2, 1);
+            DrawLine(110, 18 - d, 118, 18 - d, 2, 1);
+        } else if (face == FACE_WINK) {
+            FillRect(lx - ew / 2, ly - eh / 2, ew, eh, rad, 1);
+            DrawHappyArc(rx, ry + 2);
+        } else if (face == FACE_CONFUSED) {
+            FillRect(lx - 14, ly - 16, 28, 32, 8, 1);
+            FillRect(rx - 12, ry - 6, 24, 14, 4, 1);
+        } else if (face == FACE_COOL) {
+            FillRect(22, ly - 12, 84, 4, 0, 1);
+            FillRect(lx - 15, ly - 10, 30, 18, 4, 1);
+            FillRect(rx - 15, ry - 10, 30, 18, 4, 1);
+        } else {
+            FillRect(lx - ew / 2, ly - eh / 2, ew, eh, rad, 1);
+            FillRect(rx - ew / 2, ry - eh / 2, ew, eh, rad, 1);
+
+            if (face == FACE_ANGRY) {
+                for (int i = 0; i < 12; i++) {
+                    FillRect(lx - 15 + i * 2, ly - 16, 30 - i * 2, 2, 0, 0);
+                    FillRect(rx - 15, ry - 16, 30 - i * 2, 2, 0, 0);
+                }
+            } else if (face == FACE_SAD) {
+                for (int i = 0; i < 11; i++) {
+                    FillRect(lx - 15, ly - 16, 30 - i * 2, 2, 0, 0);
+                    FillRect(rx - 15 + i * 2, ry - 16, 30 - i * 2, 2, 0, 0);
+                }
+                int tearY = ry + 16 + ((t_ms / 140) % 8);
+                FillRect(rx + 6, tearY, 4, 5, 2, 1);
+            }
+        }
+        lv_obj_invalidate(canvas_);
+    }
+};
+
+class MyC3PocketBoard : public WifiBoard {
+private:
+    i2c_master_bus_handle_t display_i2c_bus_;
+    esp_lcd_panel_io_handle_t panel_io_ = nullptr;
+    esp_lcd_panel_handle_t panel_ = nullptr;
+    CompanionOledDisplay* display_ = nullptr;
+    Button boot_button_;
+    esp_timer_handle_t anim_timer_ = nullptr;
+    uint32_t idle_ticks_ = 0;
+
+    void InitializeDisplayI2c() {
+        i2c_master_bus_config_t bus_config = {
+            .i2c_port = (i2c_port_t)0,
+            .sda_io_num = DISPLAY_SDA_PIN,
+            .scl_io_num = DISPLAY_SCL_PIN,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .intr_priority = 0,
+            .trans_queue_depth = 0,
+            .flags = { .enable_internal_pullup = 1 },
+        };
+        ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &display_i2c_bus_));
+    }
+
+    void InitializeSsd1306Display() {
+        esp_lcd_panel_io_i2c_config_t io_config = {
+            .dev_addr = 0x3C,
+            .on_color_trans_done = nullptr,
+            .user_ctx = nullptr,
+            .control_phase_bytes = 1,
+            .dc_bit_offset = 6,
+            .lcd_cmd_bits = 8,
+            .lcd_param_bits = 8,
+            .flags = { .dc_low_on_data = 0, .disable_control_phase = 0 },
+            .scl_speed_hz = 400 * 1000,
+        };
+        ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c_v2(display_i2c_bus_, &io_config, &panel_io_));
+
+        esp_lcd_panel_dev_config_t panel_config = {};
+        panel_config.reset_gpio_num = -1;
+        panel_config.bits_per_pixel = 1;
+        ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
+        ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
+        ESP_ERROR_CHECK(esp_lcd_panel_init(panel_));
+        ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
+
+        display_ = new CompanionOledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                            DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+    }
+
+    void InitializeButtons() {
+        boot_button_.OnClick([this]() {
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
+                ResetWifiConfiguration();
+            }
+            app.ToggleChatState();
+        });
+    }
+
+    void StartCompanionTimer() {
+        const esp_timer_create_args_t args = {
+            .callback = [](void* arg) {
+                auto* self = static_cast<MyC3PocketBoard*>(arg);
+                self->idle_ticks_++;
+                // Rotate autonomous idle moods every ~5 seconds (100 ticks at 50ms)
+                uint32_t phase = (self->idle_ticks_ / 100) % 4;
+                if (phase == 0) self->display_->SetIdleFace(FACE_NEUTRAL);
+                else if (phase == 1) self->display_->SetIdleFace(FACE_ANGRY);
+                else if (phase == 2) self->display_->SetIdleFace(FACE_SLEEPY);
+                else self->display_->SetIdleFace(FACE_THINKING);
+
+                self->display_->TickAnimation();
+            },
+            .arg = this,
+            .name = "companion_anim"
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&args, &anim_timer_));
+        ESP_ERROR_CHECK(esp_timer_start_periodic(anim_timer_, 50000)); // 20 FPS
+    }
+
+public:
+    MyC3PocketBoard() : boot_button_(BOOT_BUTTON_GPIO) {
+        InitializeDisplayI2c();
+        InitializeSsd1306Display();
+        InitializeButtons();
+        StartCompanionTimer();
+    }
+
+    virtual AudioCodec* GetAudioCodec() override {
+        static NoAudioCodecSimplex audio_codec(
+            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRC, AUDIO_I2S_SPK_GPIO_DOUT,
+            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+        return &audio_codec;
+    }
+
+    virtual Display* GetDisplay() override { return display_; }
+};
+
+DECLARE_BOARD(MyC3PocketBoard);
