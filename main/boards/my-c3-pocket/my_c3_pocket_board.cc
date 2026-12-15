@@ -76,8 +76,23 @@ public:
         DisplayLockGuard lock(this);
 
         auto state = Application::GetInstance().GetDeviceState();
-        CompanionFace active = FACE_NEUTRAL;
 
+        // Hide custom eyes during startup, Wi-Fi config, or OTA so Xiaozhi's native status/QR/code text stays visible
+        if (state == kDeviceStateStarting ||
+            state == kDeviceStateWifiConfiguring ||
+            state == kDeviceStateUpgrading) {
+            if (!lv_obj_has_flag(canvas_, LV_OBJ_FLAG_HIDDEN)) {
+                lv_obj_add_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
+            }
+            return;
+        }
+
+        // Show animated face canvas once connected and active
+        if (lv_obj_has_flag(canvas_, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_clear_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
+        }
+
+        CompanionFace active = FACE_NEUTRAL;
         if (state == kDeviceStateListening) {
             active = FACE_LISTENING;
         } else if (state == kDeviceStateSpeaking) {
@@ -97,13 +112,15 @@ private:
 
     void SetupFaceCanvas() {
         DisplayLockGuard lock(this);
+        // Do NOT call lv_obj_clean(scr) — keep OledDisplay's native status/notification labels intact underneath
         lv_obj_t* scr = lv_screen_active();
-        lv_obj_clean(scr);
         canvas_ = lv_canvas_create(scr);
         lv_canvas_set_buffer(canvas_, cbuf_, 128, 64, LV_COLOR_FORMAT_I1);
         lv_canvas_set_palette(canvas_, 0, lv_color_to_32(lv_color_black(), LV_OPA_COVER));
         lv_canvas_set_palette(canvas_, 1, lv_color_to_32(lv_color_white(), LV_OPA_COVER));
         lv_obj_align(canvas_, LV_ALIGN_CENTER, 0, 0);
+        // Start hidden so boot & Wi-Fi hotspot instructions are immediately readable
+        lv_obj_add_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
     }
 
     void FillRect(int x, int y, int w, int h, int rad, uint8_t col) {
@@ -263,9 +280,17 @@ private:
 
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
-            Application::GetInstance().ToggleChatState();
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                EnterWifiConfigMode();
+                return;
+            }
+            app.ToggleChatState();
         });
         boot_button_.OnDoubleClick([this]() {
+            EnterWifiConfigMode();
+        });
+        boot_button_.OnLongPress([this]() {
             EnterWifiConfigMode();
         });
     }
@@ -297,6 +322,10 @@ public:
         InitializeSsd1306Display();
         InitializeButtons();
         StartCompanionTimer();
+    }
+
+    virtual void StartNetwork() override {
+        WifiBoard::StartNetwork();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
