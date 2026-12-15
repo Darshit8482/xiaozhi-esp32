@@ -1,4 +1,5 @@
 {
+    "type": "wifi",
     "target": "esp32c3",
     "builds": [
         {
