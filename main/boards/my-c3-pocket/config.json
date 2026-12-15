@@ -7,7 +7,9 @@
             "sdkconfig_append": [
                 "CONFIG_BOARD_TYPE_MY_C3_POCKET=y",
                 "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
-                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\""
+                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\"",
+                "CONFIG_MBEDTLS_DYNAMIC_BUFFER=y",
+                "CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y"
             ]
         }
     ]
