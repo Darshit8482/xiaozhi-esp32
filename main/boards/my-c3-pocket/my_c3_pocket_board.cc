@@ -6,6 +6,7 @@
 #include "button.h"
 #include "config.h"
 
+#include <wifi_station.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <driver/i2c_master.h>
@@ -255,10 +256,10 @@ private:
             .flags = { .dc_low_on_data = 0, .disable_control_phase = 0 },
             .scl_speed_hz = 400 * 1000,
         };
-        ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c_v2(display_i2c_bus_, &io_config, &panel_io_));
+        ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
 
         esp_lcd_panel_dev_config_t panel_config = {};
-        panel_config.reset_gpio_num = -1;
+        panel_config.reset_gpio_num = GPIO_NUM_NC;
         panel_config.bits_per_pixel = 1;
         ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
@@ -273,7 +274,7 @@ private:
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-                ResetWifiConfiguration();
+                this->ResetWifiConfiguration();
             }
             app.ToggleChatState();
         });
