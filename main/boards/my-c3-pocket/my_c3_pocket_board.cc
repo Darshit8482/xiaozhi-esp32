@@ -77,7 +77,7 @@ public:
 
         auto state = Application::GetInstance().GetDeviceState();
 
-        // Hide custom eyes during startup, Wi-Fi config, or OTA so Xiaozhi's native status/QR/code text stays visible
+        // Hide custom eyes during startup, Wi-Fi setup, or OTA so Xiaozhi's native status/code text stays visible
         if (state == kDeviceStateStarting ||
             state == kDeviceStateWifiConfiguring ||
             state == kDeviceStateUpgrading) {
@@ -87,7 +87,6 @@ public:
             return;
         }
 
-        // Show animated face canvas once connected and active
         if (lv_obj_has_flag(canvas_, LV_OBJ_FLAG_HIDDEN)) {
             lv_obj_clear_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
         }
@@ -112,14 +111,12 @@ private:
 
     void SetupFaceCanvas() {
         DisplayLockGuard lock(this);
-        // Do NOT call lv_obj_clean(scr) — keep OledDisplay's native status/notification labels intact underneath
         lv_obj_t* scr = lv_screen_active();
         canvas_ = lv_canvas_create(scr);
         lv_canvas_set_buffer(canvas_, cbuf_, 128, 64, LV_COLOR_FORMAT_I1);
         lv_canvas_set_palette(canvas_, 0, lv_color_to_32(lv_color_black(), LV_OPA_COVER));
         lv_canvas_set_palette(canvas_, 1, lv_color_to_32(lv_color_white(), LV_OPA_COVER));
         lv_obj_align(canvas_, LV_ALIGN_CENTER, 0, 0);
-        // Start hidden so boot & Wi-Fi hotspot instructions are immediately readable
         lv_obj_add_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
     }
 
@@ -169,7 +166,7 @@ private:
             if (gaze == 2) { lx += 4; rx += 4; }
             if ((t_ms % 2400) < 120) eh = 3;
         } else if (face == FACE_LISTENING) {
-            lx += 8; rx += 8;   // Upper-right attentive gaze
+            lx += 8; rx += 8;
             ly -= 7; ry -= 7;
             eh = 30;
         } else if (face == FACE_HAPPY) {
@@ -199,7 +196,6 @@ private:
             FillRect(lx - 13, ly + 2, 26, 3, 0, 1);
             FillRect(rx - 13, ry + 2, 26, 3, 0, 1);
             int d = (t_ms / 260) % 6;
-            // Floating "Z"
             DrawLine(110, 10 - d, 118, 10 - d, 2, 1);
             DrawLine(118, 10 - d, 110, 18 - d, 2, 1);
             DrawLine(110, 18 - d, 118, 18 - d, 2, 1);
@@ -300,7 +296,6 @@ private:
             .callback = [](void* arg) {
                 auto* self = static_cast<MyC3PocketBoard*>(arg);
                 self->idle_ticks_++;
-                // Rotate autonomous idle moods every ~5 seconds (100 ticks at 50ms)
                 uint32_t phase = (self->idle_ticks_ / 100) % 4;
                 if (phase == 0) self->display_->SetIdleFace(FACE_NEUTRAL);
                 else if (phase == 1) self->display_->SetIdleFace(FACE_ANGRY);
@@ -313,7 +308,7 @@ private:
             .name = "companion_anim"
         };
         ESP_ERROR_CHECK(esp_timer_create(&args, &anim_timer_));
-        ESP_ERROR_CHECK(esp_timer_start_periodic(anim_timer_, 50000)); // 20 FPS
+        ESP_ERROR_CHECK(esp_timer_start_periodic(anim_timer_, 50000));
     }
 
 public:
@@ -329,10 +324,9 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-        static NoAudioCodecSimplex audio_codec(
+        static NoAudioCodecDuplex audio_codec(
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
-            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRC, AUDIO_I2S_SPK_GPIO_DOUT,
-            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+            AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN);
         return &audio_codec;
     }
 
