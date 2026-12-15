@@ -41,8 +41,8 @@ public:
         SetupFaceCanvas();
     }
 
-    void SetEmotion(const char* emotion) override {
-        if (!emotion) return;
+    bool SetEmotion(const char* emotion) override {
+        if (!emotion) return false;
         if (strcmp(emotion, "loving") == 0 || strcmp(emotion, "embarrassed") == 0) {
             server_face_ = FACE_LOVING;
         } else if (strcmp(emotion, "happy") == 0 || strcmp(emotion, "laughing") == 0) {
@@ -66,6 +66,7 @@ public:
         } else {
             server_face_ = FACE_NEUTRAL;
         }
+        return true;
     }
 
     void SetIdleFace(CompanionFace f) { idle_face_ = f; }
@@ -79,8 +80,6 @@ public:
 
         if (state == kDeviceStateListening) {
             active = FACE_LISTENING;
-        } else if (state == kDeviceStateThinking) {
-            active = FACE_THINKING;
         } else if (state == kDeviceStateSpeaking) {
             active = server_face_;
         } else {
@@ -102,8 +101,8 @@ private:
         lv_obj_clean(scr);
         canvas_ = lv_canvas_create(scr);
         lv_canvas_set_buffer(canvas_, cbuf_, 128, 64, LV_COLOR_FORMAT_I1);
-        lv_canvas_set_palette(canvas_, 0, lv_color_black());
-        lv_canvas_set_palette(canvas_, 1, lv_color_white());
+        lv_canvas_set_palette(canvas_, 0, lv_color_to_32(lv_color_black(), LV_OPA_COVER));
+        lv_canvas_set_palette(canvas_, 1, lv_color_to_32(lv_color_white(), LV_OPA_COVER));
         lv_obj_align(canvas_, LV_ALIGN_CENTER, 0, 0);
     }
 
