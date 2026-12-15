@@ -1,14 +1,11 @@
 {
-  "type": "my-c3-pocket",
-  "target": "esp32c3",
-  "builds": [
-    {
-      "name": "my-c3-pocket",
-      "sdkconfig_append": [
-        "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
-        "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\"",
-        "CONFIG_WAKE_WORD_DISABLED=y"
-      ]
-    }
-  ]
+    "target": "esp32c3",
+    "builds": [
+        {
+            "name": "my-c3-pocket",
+            "sdkconfig_append": [
+                "CONFIG_BOARD_TYPE_MY_C3_POCKET=y"
+            ]
+        }
+    ]
 }
