@@ -1,0 +1,17 @@
+name: Build My C3 Pocket
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: release/v6.1
+          target: esp32c3
+          command: python scripts/build.py my-c3-pocket
+      - uses: actions/upload-artifact@v4
+        with:
+          name: my-c3-pocket-firmware
+          path: build/merged-binary.bin
