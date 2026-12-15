@@ -5,7 +5,9 @@
         {
             "name": "my-c3-pocket",
             "sdkconfig_append": [
-                "CONFIG_BOARD_TYPE_MY_C3_POCKET=y"
+                "CONFIG_BOARD_TYPE_MY_C3_POCKET=y",
+                "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
+                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\""
             ]
         }
     ]
