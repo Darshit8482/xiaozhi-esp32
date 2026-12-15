@@ -172,6 +172,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_BREAD_COMPACT_NT26
         bool "Bread Compact NT26 4G (面包板)"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_MY_C3_POCKET
+    bool "My C3 Pocket Companion"
+    depends on IDF_TARGET_ESP32C3
     config BOARD_TYPE_BREAD_COMPACT_WIFI
         bool "Bread Compact Wi-Fi (面包板)"
         depends on IDF_TARGET_ESP32S3
