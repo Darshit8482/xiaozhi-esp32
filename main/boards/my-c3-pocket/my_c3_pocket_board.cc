@@ -73,22 +73,27 @@ public:
 
     void TickAnimation() {
         if (!canvas_) return;
-        DisplayLockGuard lock(this);
 
         auto state = Application::GetInstance().GetDeviceState();
 
-        // Hide custom eyes during startup, Wi-Fi setup, or OTA so Xiaozhi's native status/code text stays visible
+        // Return immediately without locking LVGL during boot, Wi-Fi setup, or OTA
+        // so CPU 0 stays free for Wi-Fi/TLS and never triggers task_wdt
         if (state == kDeviceStateStarting ||
             state == kDeviceStateWifiConfiguring ||
             state == kDeviceStateUpgrading) {
-            if (!lv_obj_has_flag(canvas_, LV_OBJ_FLAG_HIDDEN)) {
+            if (!canvas_hidden_) {
+                DisplayLockGuard lock(this);
                 lv_obj_add_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
+                canvas_hidden_ = true;
             }
             return;
         }
 
-        if (lv_obj_has_flag(canvas_, LV_OBJ_FLAG_HIDDEN)) {
+        DisplayLockGuard lock(this);
+        if (canvas_hidden_) {
             lv_obj_clear_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(canvas_);
+            canvas_hidden_ = false;
         }
 
         CompanionFace active = FACE_NEUTRAL;
@@ -105,6 +110,7 @@ public:
 
 private:
     lv_obj_t* canvas_ = nullptr;
+    bool canvas_hidden_ = true;
     uint8_t cbuf_[LV_CANVAS_BUF_SIZE(128, 64, 1, 1)];
     CompanionFace server_face_ = FACE_NEUTRAL;
     CompanionFace idle_face_ = FACE_NEUTRAL;
@@ -118,6 +124,7 @@ private:
         lv_canvas_set_palette(canvas_, 1, lv_color_to_32(lv_color_white(), LV_OPA_COVER));
         lv_obj_align(canvas_, LV_ALIGN_CENTER, 0, 0);
         lv_obj_add_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
+        canvas_hidden_ = true;
     }
 
     void FillRect(int x, int y, int w, int h, int rad, uint8_t col) {
@@ -164,13 +171,13 @@ private:
             int gaze = (t_ms / 1100) % 3;
             if (gaze == 1) { lx -= 4; rx -= 4; }
             if (gaze == 2) { lx += 4; rx += 4; }
-            if ((t_ms % 2400) < 120) eh = 3;
+            if ((t_ms % 2400) < 260) eh = 3;
         } else if (face == FACE_LISTENING) {
             lx += 8; rx += 8;
             ly -= 7; ry -= 7;
             eh = 30;
         } else if (face == FACE_HAPPY) {
-            int bounce = ((t_ms / 180) % 2 == 0) ? -2 : 1;
+            int bounce = ((t_ms / 250) % 2 == 0) ? -2 : 1;
             ly += bounce; ry += bounce;
         } else if (face == FACE_SURPRISED) {
             ew = 30; eh = 34; rad = 10;
@@ -296,7 +303,8 @@ private:
             .callback = [](void* arg) {
                 auto* self = static_cast<MyC3PocketBoard*>(arg);
                 self->idle_ticks_++;
-                uint32_t phase = (self->idle_ticks_ / 100) % 4;
+                // Rotate autonomous idle moods every ~5 seconds (20 ticks at 250ms)
+                uint32_t phase = (self->idle_ticks_ / 20) % 4;
                 if (phase == 0) self->display_->SetIdleFace(FACE_NEUTRAL);
                 else if (phase == 1) self->display_->SetIdleFace(FACE_ANGRY);
                 else if (phase == 2) self->display_->SetIdleFace(FACE_SLEEPY);
@@ -308,7 +316,7 @@ private:
             .name = "companion_anim"
         };
         ESP_ERROR_CHECK(esp_timer_create(&args, &anim_timer_));
-        ESP_ERROR_CHECK(esp_timer_start_periodic(anim_timer_, 50000));
+        ESP_ERROR_CHECK(esp_timer_start_periodic(anim_timer_, 250000)); // 4 FPS — watchdog-safe for single-core C3
     }
 
 public:
