@@ -8,6 +8,8 @@
 
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
@@ -76,8 +78,7 @@ public:
 
         auto state = Application::GetInstance().GetDeviceState();
 
-        // Return immediately without locking LVGL during boot, Wi-Fi setup, or OTA
-        // so CPU 0 stays free for Wi-Fi/TLS and never triggers task_wdt
+        // Keep native Xiaozhi text visible during boot, Wi-Fi setup, or OTA
         if (state == kDeviceStateStarting ||
             state == kDeviceStateWifiConfiguring ||
             state == kDeviceStateUpgrading) {
@@ -245,7 +246,6 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     CompanionOledDisplay* display_ = nullptr;
     Button boot_button_;
-    esp_timer_handle_t anim_timer_ = nullptr;
     uint32_t idle_ticks_ = 0;
 
     void InitializeDisplayI2c() {
@@ -298,25 +298,23 @@ private:
         });
     }
 
-    void StartCompanionTimer() {
-        const esp_timer_create_args_t args = {
-            .callback = [](void* arg) {
-                auto* self = static_cast<MyC3PocketBoard*>(arg);
-                self->idle_ticks_++;
-                // Rotate autonomous idle moods every ~5 seconds (20 ticks at 250ms)
-                uint32_t phase = (self->idle_ticks_ / 20) % 4;
-                if (phase == 0) self->display_->SetIdleFace(FACE_NEUTRAL);
-                else if (phase == 1) self->display_->SetIdleFace(FACE_ANGRY);
-                else if (phase == 2) self->display_->SetIdleFace(FACE_SLEEPY);
-                else self->display_->SetIdleFace(FACE_THINKING);
+    static void CompanionAnimTask(void* arg) {
+        auto* self = static_cast<MyC3PocketBoard*>(arg);
+        while (true) {
+            self->idle_ticks_++;
+            uint32_t phase = (self->idle_ticks_ / 20) % 4;
+            if (phase == 0) self->display_->SetIdleFace(FACE_NEUTRAL);
+            else if (phase == 1) self->display_->SetIdleFace(FACE_ANGRY);
+            else if (phase == 2) self->display_->SetIdleFace(FACE_SLEEPY);
+            else self->display_->SetIdleFace(FACE_THINKING);
 
-                self->display_->TickAnimation();
-            },
-            .arg = this,
-            .name = "companion_anim"
-        };
-        ESP_ERROR_CHECK(esp_timer_create(&args, &anim_timer_));
-        ESP_ERROR_CHECK(esp_timer_start_periodic(anim_timer_, 250000)); // 4 FPS — watchdog-safe for single-core C3
+            self->display_->TickAnimation();
+            vTaskDelay(pdMS_TO_TICKS(250)); // Yields CPU 0 cleanly to IDLE & Wi-Fi
+        }
+    }
+
+    void StartCompanionTask() {
+        xTaskCreate(CompanionAnimTask, "companion_anim", 4096, this, 1, nullptr);
     }
 
 public:
@@ -324,7 +322,7 @@ public:
         InitializeDisplayI2c();
         InitializeSsd1306Display();
         InitializeButtons();
-        StartCompanionTimer();
+        StartCompanionTask();
     }
 
     virtual void StartNetwork() override {
