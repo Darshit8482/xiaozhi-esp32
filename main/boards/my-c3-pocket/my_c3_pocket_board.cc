@@ -62,10 +62,6 @@ public:
         DisplayLockGuard lock(this);
         lv_obj_t* screen = lv_screen_active();
 
-        if (chat_message_label_ != nullptr) {
-            lv_obj_add_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN);
-        }
-
         // Dedicated bottom footer bar (y = 48..63) for AI replies & status
         reply_footer_label_ = lv_label_create(screen);
         lv_obj_set_width(reply_footer_label_, width);
@@ -163,42 +159,29 @@ private:
     bool night_mode_active_ = false;
 
     void InitializeDisplayI2c() {
-        i2c_master_bus_config_t bus_config = {
-            .i2c_port = I2C_NUM_0,
-            .sda_io_num = DISPLAY_SDA_PIN,
-            .scl_io_num = DISPLAY_SCL_PIN,
-            .clk_source = I2C_CLK_SRC_DEFAULT,
-            .glitch_ignore_cnt = 7,
-            .intr_priority = 0,
-            .trans_queue_depth = 0,
-            .flags = {
-                .enable_internal_pullup = 1,
-            },
-        };
+        i2c_master_bus_config_t bus_config = {};
+        bus_config.i2c_port = I2C_NUM_0;
+        bus_config.sda_io_num = DISPLAY_SDA_PIN;
+        bus_config.scl_io_num = DISPLAY_SCL_PIN;
+        bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
+        bus_config.glitch_ignore_cnt = 7;
+        bus_config.flags.enable_internal_pullup = 1;
         ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &display_i2c_bus_));
     }
 
     void InitializeSsd1306Display() {
-        esp_lcd_panel_io_i2c_config_t io_config = {
-            .dev_addr = DISPLAY_I2C_ADDR,
-            .on_color_trans_done = nullptr,
-            .user_ctx = nullptr,
-            .control_phase_bytes = 1,
-            .dc_bit_offset = 6,
-            .lcd_cmd_bits = 8,
-            .lcd_param_bits = 8,
-            .flags = {
-                .dc_low_on_data = 0,
-                .disable_control_phase = 0,
-            },
-            .scl_speed_hz = 400 * 1000,
-        };
+        esp_lcd_panel_io_i2c_config_t io_config = {};
+        io_config.dev_addr = DISPLAY_I2C_ADDR;
+        io_config.control_phase_bytes = 1;
+        io_config.dc_bit_offset = 6;
+        io_config.lcd_cmd_bits = 8;
+        io_config.lcd_param_bits = 8;
+        io_config.scl_speed_hz = 400 * 1000;
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
 
-        esp_lcd_panel_dev_config_t panel_config = {
-            .reset_gpio_num = GPIO_NUM_NC,
-            .bits_per_pixel = 1,
-        };
+        esp_lcd_panel_dev_config_t panel_config = {};
+        panel_config.reset_gpio_num = GPIO_NUM_NC;
+        panel_config.bits_per_pixel = 1;
         ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_init(panel_));
