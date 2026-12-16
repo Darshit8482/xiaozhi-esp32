@@ -6,7 +6,6 @@
 #include "button.h"
 #include "config.h"
 
-#include <wifi_station.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_sleep.h>
@@ -64,7 +63,6 @@ public:
         DisplayLockGuard lock(this);
         lv_obj_t* screen = lv_screen_active();
 
-        // Hide upstream chat label if present so bottom 16px stays clean
         if (chat_message_label_ != nullptr) {
             lv_obj_add_flag(chat_message_label_, LV_OBJ_FLAG_HIDDEN);
         }
@@ -78,7 +76,6 @@ public:
         lv_label_set_text(reply_footer_label_, "Ready");
     }
 
-    // Route AI & user text into scrolling footer while keeping face visible
     virtual void SetChatMessage(const char* role, const char* content) override {
         DisplayLockGuard lock(this);
         if (!reply_footer_label_ || !content) return;
@@ -264,8 +261,8 @@ private:
             press_start_us_ = esp_timer_get_time();
             auto& app = Application::GetInstance();
 
-            if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-                ResetWifiConfiguration();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                EnterWifiConfigMode();
                 return;
             }
             if (display_) {
@@ -346,7 +343,8 @@ private:
                 vTaskDelay(pdMS_TO_TICKS(500));
             }
             esp_lcd_panel_disp_on_off(panel_, false);
-            esp_deep_sleep_enable_gpio_wakeup(BIT(BOOT_BUTTON_PIN), ESP_GPIO_WAKEUP_GPIO_LOW);
+            gpio_wakeup_enable(BOOT_BUTTON_PIN, GPIO_INTR_LOW_LEVEL);
+            esp_sleep_enable_gpio_wakeup();
             esp_deep_sleep_start();
             return;
         }
