@@ -1,6 +1,6 @@
 #include "wifi_board.h"
 #include "codecs/no_audio_codec.h"
-#include "display/oled_display.h"
+#include "display/display.h"
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
@@ -15,6 +15,7 @@
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
+#include <esp_lvgl_port.h>
 #include <lvgl.h>
 #include <nvs_flash.h>
 #include <nvs.h>
@@ -22,6 +23,8 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <vector>
+#include <cstdio>
 
 #define TAG "MyC3PocketBoard"
 
@@ -45,35 +48,292 @@
 #define IDLE_SLEEP_SEC        120
 #define IDLE_DEEP_SLEEP_SEC   300
 
-// Sound Awareness Threshold (16-bit PCM RMS amplitude)
+// Offline Sound Awareness & Audio Boost Settings
 #define SOUND_SPIKE_RMS_THRESHOLD  1400
+#define PCM_VOLUME_BOOST_FACTOR    1.8f   // Boosts output loudness cleanly (1.5f - 2.2f)
 
 // ============================================================================
-// 1. Custom OLED Display: Keeps smiling/animated face on top + scrolling footer
+// 1. EMO-Style Procedural Robot Eye Display (128x48 Canvas + 128x16 Footer)
 // ============================================================================
-class PocketOledDisplay : public OledDisplay {
+class PocketEyeDisplay : public Display {
 private:
-    lv_obj_t* reply_footer_label_ = nullptr;
+    lv_disp_t* disp_ = nullptr;
+    lv_obj_t* eye_canvas_ = nullptr;
+    lv_obj_t* footer_label_ = nullptr;
+    uint8_t* canvas_buf_ = nullptr;
+    esp_timer_handle_t anim_timer_ = nullptr;
+
+    std::string current_mood_ = "neutral";
+    int eye_offset_x_ = 0;
+    int eye_offset_y_ = 0;
+    int blink_step_ = 0;
+    int anim_frame_ = 0;
+
+    static constexpr int EYE_AREA_W = 128;
+    static constexpr int EYE_AREA_H = 48;
+
+    void SetPixel(int x, int y, bool on) {
+        if (x < 0 || x >= EYE_AREA_W || y < 0 || y >= EYE_AREA_H || !canvas_buf_) return;
+        uint8_t* pixels = canvas_buf_ + 8;
+        int stride = EYE_AREA_W / 8;
+        int idx = y * stride + (x >> 3);
+        uint8_t mask = 0x80 >> (x & 7);
+        if (on) pixels[idx] |= mask;
+        else    pixels[idx] &= ~mask;
+    }
+
+    void FillRect(int x0, int y0, int w, int h, bool on) {
+        for (int y = y0; y < y0 + h; y++) {
+            for (int x = x0; x < x0 + w; x++) {
+                SetPixel(x, y, on);
+            }
+        }
+    }
+
+    void FillRoundRect(int x0, int y0, int w, int h, int r, bool on) {
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int dx = 0, dy = 0;
+                if (x < r) dx = r - x;
+                else if (x >= w - r) dx = x - (w - r - 1);
+                if (y < r) dy = r - y;
+                else if (y >= h - r) dy = y - (h - r - 1);
+                if (dx * dx + dy * dy <= r * r) {
+                    SetPixel(x0 + x, y0 + y, on);
+                }
+            }
+        }
+    }
+
+    void DrawZzz(int x, int y, int size) {
+        FillRect(x, y, size, 1, true);
+        FillRect(x, y + size - 1, size, 1, true);
+        for (int i = 0; i < size; i++) {
+            SetPixel(x + size - 1 - i, y + i, true);
+        }
+    }
+
+    void DrawEmoteTicks(int x, int y) {
+        // Three EMO-style spark/alert ticks (\ | /) above the top-right eye
+        SetPixel(x - 6, y - 4, true);
+        SetPixel(x - 5, y - 3, true);
+        SetPixel(x - 4, y - 2, true);
+
+        SetPixel(x, y - 6, true);
+        SetPixel(x, y - 5, true);
+        SetPixel(x, y - 4, true);
+
+        SetPixel(x + 5, y - 4, true);
+        SetPixel(x + 4, y - 3, true);
+        SetPixel(x + 3, y - 2, true);
+    }
+
+    void RenderEyes() {
+        if (!canvas_buf_ || !eye_canvas_) return;
+        memset(canvas_buf_ + 8, 0x00, (EYE_AREA_W * EYE_AREA_H) / 8);
+
+        // EMO-style solid, pupil-less rounded-square eye blocks
+        int ew = 32;
+        int eh = 30;
+        int lx = 26 + eye_offset_x_;
+        int rx = 70 + eye_offset_x_;
+        int ey = 10 + eye_offset_y_;
+
+        if (current_mood_ == "sleeping") {
+            // Closed downward curved eyes (U U) + floating Zzz
+            FillRoundRect(lx, ey + 14, ew, 10, 5, true);
+            FillRoundRect(lx + 3, ey + 11, ew - 6, 9, 4, false);
+            FillRoundRect(rx, ey + 14, ew, 10, 5, true);
+            FillRoundRect(rx + 3, ey + 11, ew - 6, 9, 4, false);
+
+            int float_y = (anim_frame_ % 4);
+            DrawZzz(106, 6 - float_y, 5);
+            DrawZzz(114, 14 - float_y, 7);
+        }
+        else if (current_mood_ == "happy" || current_mood_ == "loving") {
+            // EMO happy arches (^ ^) + spark ticks
+            FillRoundRect(lx, ey + 4, ew, 22, 10, true);
+            FillRoundRect(lx + 3, ey + 14, ew - 6, 15, 7, false);
+            FillRoundRect(rx, ey + 4, ew, 22, 10, true);
+            FillRoundRect(rx + 3, ey + 14, ew - 6, 15, 7, false);
+            DrawEmoteTicks(rx + ew - 2, ey + 2);
+        }
+        else if (current_mood_ == "yawning") {
+            // Sleepy half-lids + open oval yawn mouth
+            FillRoundRect(lx, ey + 12, ew, 8, 4, true);
+            FillRoundRect(rx, ey + 12, ew, 8, 4, true);
+            FillRoundRect(57, 29, 14, 15, 7, true);
+            FillRoundRect(60, 32, 8, 9, 4, false);
+        }
+        else if (current_mood_ == "surprised" || current_mood_ == "curious") {
+            // Solid EMO rounded squares + 3 alert ticks above right corner
+            FillRoundRect(lx, ey - 1, ew, eh + 2, 9, true);
+            FillRoundRect(rx, ey - 1, ew, eh + 2, 9, true);
+            DrawEmoteTicks(rx + ew - 2, ey - 2);
+        }
+        else if (current_mood_ == "focus") {
+            // Determined narrowed EMO visor eyes for offline Pomodoro timer
+            FillRoundRect(lx, ey + 6, ew, 18, 6, true);
+            FillRoundRect(rx, ey + 6, ew, 18, 6, true);
+        }
+        else if (current_mood_ == "sad") {
+            // Inner-slanted sad EMO blocks
+            FillRoundRect(lx, ey + 4, ew, eh - 4, 8, true);
+            FillRect(lx, ey, 16, 8, false);
+            FillRoundRect(rx, ey + 4, ew, eh - 4, 8, true);
+            FillRect(rx + 16, ey, 16, 8, false);
+        }
+        else if (current_mood_ == "wink") {
+            // Left EMO block open, right eye happy squint
+            FillRoundRect(lx, ey, ew, eh, 9, true);
+            FillRoundRect(rx, ey + 12, ew, 7, 3, true);
+            DrawEmoteTicks(rx + ew - 2, ey + 8);
+        }
+        else {
+            // Default EMO idle: two solid glowing rounded squares with smooth blink
+            int cur_h = eh;
+            int cur_y = ey;
+            if (blink_step_ == 1 || blink_step_ == 3) {
+                cur_h = 12;
+                cur_y = ey + 9;
+            } else if (blink_step_ == 2) {
+                cur_h = 4;
+                cur_y = ey + 13;
+            }
+            FillRoundRect(lx, cur_y, ew, cur_h, (cur_h > 10) ? 9 : 2, true);
+            FillRoundRect(rx, cur_y, ew, cur_h, (cur_h > 10) ? 9 : 2, true);
+        }
+
+        lv_obj_invalidate(eye_canvas_);
+    }
+
+    void OnAnimTick() {
+        DisplayLockGuard lock(this);
+        anim_frame_++;
+
+        if (current_mood_ == "neutral" || current_mood_ == "thinking" || current_mood_ == "focus") {
+            if (blink_step_ > 0) {
+                blink_step_ = (blink_step_ + 1) % 4;
+            } else if (anim_frame_ % 16 == 0) {
+                blink_step_ = 1;
+            }
+        } else {
+            blink_step_ = 0;
+        }
+
+        RenderEyes();
+    }
+
+protected:
+    virtual bool Lock(int timeout_ms = 0) override {
+        return lvgl_port_lock(timeout_ms);
+    }
+
+    virtual void Unlock() override {
+        lvgl_port_unlock();
+    }
 
 public:
-    PocketOledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
-                      int width, int height, bool mirror_x, bool mirror_y)
-        : OledDisplay(panel_io, panel, width, height, mirror_x, mirror_y) {
+    PocketEyeDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
+                     int width, int height, bool mirror_x, bool mirror_y) {
+        width_ = width;
+        height_ = height;
+
+        lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+        port_cfg.task_priority = 1;
+        port_cfg.timer_period_ms = 50;
+        lvgl_port_init(&port_cfg);
+
+        const lvgl_port_display_cfg_t disp_cfg = {
+            .io_handle = panel_io,
+            .panel_handle = panel,
+            .control_handle = nullptr,
+            .buffer_size = static_cast<uint32_t>(width * height),
+            .double_buffer = false,
+            .trans_size = 0,
+            .hres = static_cast<uint32_t>(width),
+            .vres = static_cast<uint32_t>(height),
+            .monochrome = true,
+            .rotation = {
+                .swap_xy = false,
+                .mirror_x = mirror_x,
+                .mirror_y = mirror_y,
+            },
+            .flags = {
+                .buff_dma = 1,
+                .buff_spiram = 0,
+                .sw_rotate = 0,
+                .full_refresh = 1,
+                .direct_mode = 0,
+            },
+        };
+        disp_ = lvgl_port_add_disp(&disp_cfg);
+
         DisplayLockGuard lock(this);
         lv_obj_t* screen = lv_screen_active();
+        lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+        lv_obj_set_style_text_color(screen, lv_color_white(), 0);
 
-        // Dedicated bottom footer bar (y = 48..63) for AI replies & status
-        reply_footer_label_ = lv_label_create(screen);
-        lv_obj_set_width(reply_footer_label_, width);
-        lv_obj_align(reply_footer_label_, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-        lv_label_set_long_mode(reply_footer_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
-        lv_obj_set_style_text_align(reply_footer_label_, LV_TEXT_ALIGN_LEFT, 0);
-        lv_label_set_text(reply_footer_label_, "Ready");
+        size_t buf_size = 8 + (EYE_AREA_W * EYE_AREA_H) / 8;
+        canvas_buf_ = (uint8_t*)heap_caps_calloc(1, buf_size, MALLOC_CAP_DEFAULT);
+
+        eye_canvas_ = lv_canvas_create(screen);
+        lv_canvas_set_buffer(eye_canvas_, canvas_buf_, EYE_AREA_W, EYE_AREA_H, LV_COLOR_FORMAT_I1);
+        lv_canvas_set_palette(eye_canvas_, 0, lv_color_to_32(lv_color_black(), LV_OPA_COVER));
+        lv_canvas_set_palette(eye_canvas_, 1, lv_color_to_32(lv_color_white(), LV_OPA_COVER));
+        lv_obj_align(eye_canvas_, LV_ALIGN_TOP_MID, 0, 0);
+
+        // Bottom scrolling footer bar (y = 48..63) for AI replies & status
+        footer_label_ = lv_label_create(screen);
+        lv_obj_set_width(footer_label_, width);
+        lv_obj_align(footer_label_, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        lv_label_set_long_mode(footer_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_align(footer_label_, LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_text(footer_label_, "Ready");
+
+        RenderEyes();
+
+        esp_timer_create_args_t anim_args = {
+            .callback = [](void* arg) {
+                static_cast<PocketEyeDisplay*>(arg)->OnAnimTick();
+            },
+            .arg = this,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "eye_anim_timer",
+            .skip_unhandled_events = true,
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&anim_args, &anim_timer_));
+        ESP_ERROR_CHECK(esp_timer_start_periodic(anim_timer_, 250000));
+    }
+
+    void SetEyeGaze(int dx, int dy) {
+        DisplayLockGuard lock(this);
+        eye_offset_x_ = dx;
+        eye_offset_y_ = dy;
+        RenderEyes();
+    }
+
+    virtual void SetEmotion(const char* emotion) override {
+        DisplayLockGuard lock(this);
+        if (!emotion) return;
+        current_mood_ = emotion;
+        if (current_mood_ != "thinking" && current_mood_ != "curious") {
+            eye_offset_x_ = 0;
+            eye_offset_y_ = 0;
+        }
+        RenderEyes();
+    }
+
+    virtual void SetStatus(const char* status) override {
+        DisplayLockGuard lock(this);
+        if (footer_label_ && status) {
+            lv_label_set_text(footer_label_, status);
+        }
     }
 
     virtual void SetChatMessage(const char* role, const char* content) override {
         DisplayLockGuard lock(this);
-        if (!reply_footer_label_ || !content) return;
+        if (!footer_label_ || !content) return;
 
         std::string clean_text(content);
         for (char& c : clean_text) {
@@ -81,39 +341,49 @@ public:
         }
 
         if (strcmp(role, "assistant") == 0) {
-            SetEmotion("happy");  // Keep face smiling while AI replies
-            lv_label_set_text(reply_footer_label_, clean_text.c_str());
+            current_mood_ = "happy";  // Smiling EMO arches while AI reply scrolls in footer
+            eye_offset_x_ = 0;
+            eye_offset_y_ = 0;
+            RenderEyes();
+            lv_label_set_text(footer_label_, clean_text.c_str());
         } else if (strcmp(role, "user") == 0) {
             std::string user_msg = "> " + clean_text;
-            lv_label_set_text(reply_footer_label_, user_msg.c_str());
+            lv_label_set_text(footer_label_, user_msg.c_str());
         } else {
-            lv_label_set_text(reply_footer_label_, clean_text.c_str());
-        }
-    }
-
-    void SetFooterText(const char* text) {
-        DisplayLockGuard lock(this);
-        if (reply_footer_label_ && text) {
-            lv_label_set_text(reply_footer_label_, text);
+            lv_label_set_text(footer_label_, clean_text.c_str());
         }
     }
 };
 
 // ============================================================================
-// 2. Sound-Aware Duplex Codec Wrapper (taps INMP441 RMS level while idle)
+// 2. Boosted + Sound-Aware Duplex Codec (1.8x Audio Gain + Offline Clap Tap)
 // ============================================================================
-class SoundAwareDuplexCodec : public NoAudioCodecDuplex {
+class BoostedSoundAwareCodec : public NoAudioCodecDuplex {
 private:
     volatile int64_t* last_sound_spike_us_ = nullptr;
     int64_t last_trigger_us_ = 0;
 
 public:
-    SoundAwareDuplexCodec(int input_sample_rate, int output_sample_rate,
-                          gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
-                          volatile int64_t* spike_timestamp_ptr)
+    BoostedSoundAwareCodec(int input_sample_rate, int output_sample_rate,
+                           gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
+                           volatile int64_t* spike_timestamp_ptr)
         : NoAudioCodecDuplex(input_sample_rate, output_sample_rate, bclk, ws, dout, din),
           last_sound_spike_us_(spike_timestamp_ptr) {}
 
+    // Boost outgoing PCM audio cleanly with saturation clamp
+    virtual int Write(const int16_t* data, int samples) override {
+        if (!data || samples <= 0) return 0;
+        std::vector<int16_t> boosted(samples);
+        for (int i = 0; i < samples; i++) {
+            int32_t s = static_cast<int32_t>(data[i] * PCM_VOLUME_BOOST_FACTOR);
+            if (s > 32767) s = 32767;
+            else if (s < -32768) s = -32768;
+            boosted[i] = static_cast<int16_t>(s);
+        }
+        return NoAudioCodecDuplex::Write(boosted.data(), samples);
+    }
+
+    // Monitor INMP441 RMS level while idle for offline clap/snap reaction
     virtual int Read(int16_t* dest, int samples) override {
         int read_samples = NoAudioCodecDuplex::Read(dest, samples);
         if (read_samples > 0 && last_sound_spike_us_ != nullptr) {
@@ -146,7 +416,7 @@ private:
     i2c_master_bus_handle_t display_i2c_bus_ = nullptr;
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
-    PocketOledDisplay* display_ = nullptr;
+    PocketEyeDisplay* display_ = nullptr;
     Button boot_button_;
 
     esp_timer_handle_t idle_timer_ = nullptr;
@@ -157,6 +427,10 @@ private:
     int idle_stage_ = 0;
     bool morning_greeted_ = false;
     bool night_mode_active_ = false;
+
+    // Offline 25-minute Pomodoro Focus Timer state (toggled by Double-Click)
+    bool pomodoro_active_ = false;
+    int pomodoro_remaining_sec_ = 0;
 
     void InitializeDisplayI2c() {
         i2c_master_bus_config_t bus_config = {};
@@ -187,7 +461,7 @@ private:
         ESP_ERROR_CHECK(esp_lcd_panel_init(panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
-        display_ = new PocketOledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, true, true);
+        display_ = new PocketEyeDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, true, true);
     }
 
     void SetOledContrast(uint8_t contrast) {
@@ -204,7 +478,6 @@ private:
         idle_stage_ = 0;
     }
 
-    // Save & read last interaction timestamp in NVS
     void UpdateRelationshipMemory(bool on_boot) {
         nvs_handle_t nvs;
         if (nvs_open("companion", NVS_READWRITE, &nvs) != ESP_OK) return;
@@ -217,10 +490,10 @@ private:
             int64_t diff_hrs = (now - last_seen) / 3600;
             if (diff_hrs >= 24) {
                 display_->SetEmotion("sad");
-                display_->SetFooterText("Missed you! Where were you?");
+                display_->SetStatus("Missed you! Where were you?");
             } else if (diff_hrs >= 3) {
                 display_->SetEmotion("loving");
-                display_->SetFooterText("Welcome back!");
+                display_->SetStatus("Welcome back!");
             }
         }
 
@@ -232,7 +505,7 @@ private:
     }
 
     void InitializeButtons() {
-        // Hold button -> Start listening (Push-to-Talk)
+        // Hold button -> Push-to-Talk listening
         boot_button_.OnPressDown([this]() {
             ResetIdleTimer();
             press_start_us_ = esp_timer_get_time();
@@ -243,13 +516,14 @@ private:
                 return;
             }
             if (display_) {
+                display_->SetEyeGaze(6, -3);
                 display_->SetEmotion("surprised");
-                display_->SetFooterText("Listening...");
+                display_->SetStatus("Listening...");
             }
             app.StartListening();
         });
 
-        // Release button -> Stop listening (ignores accidental <150ms bumps)
+        // Release button -> Send audio (ignores <150ms short taps)
         boot_button_.OnPressUp([this]() {
             ResetIdleTimer();
             auto& app = Application::GetInstance();
@@ -259,16 +533,37 @@ private:
                 if (held_ms < 150) {
                     app.AbortSpeaking(kAbortReasonNone);
                     if (display_) {
-                        display_->SetEmotion("happy");
-                        display_->SetFooterText("Hold button to talk");
+                        display_->SetEyeGaze(0, 0);
+                        display_->SetEmotion(pomodoro_active_ ? "focus" : "happy");
+                        display_->SetStatus(pomodoro_active_ ? "Focus active..." : "Hold to talk | 2x Focus");
                     }
                 } else {
                     if (display_) {
+                        display_->SetEyeGaze(0, 0);
                         display_->SetEmotion("thinking");
-                        display_->SetFooterText("Thinking...");
+                        display_->SetStatus("Thinking...");
                     }
                     app.StopListening();
                     UpdateRelationshipMemory(false);
+                }
+            }
+        });
+
+        // Double-click button -> Toggle Offline 25-Min Pomodoro Focus Timer
+        boot_button_.OnDoubleClick([this]() {
+            ResetIdleTimer();
+            pomodoro_active_ = !pomodoro_active_;
+            if (pomodoro_active_) {
+                pomodoro_remaining_sec_ = 25 * 60;
+                if (display_) {
+                    display_->SetEmotion("focus");
+                    display_->SetStatus("Focus 25:00 started!");
+                }
+            } else {
+                pomodoro_remaining_sec_ = 0;
+                if (display_) {
+                    display_->SetEmotion("happy");
+                    display_->SetStatus("Focus stopped.");
                 }
             }
         });
@@ -278,12 +573,11 @@ private:
         auto& app = Application::GetInstance();
         auto state = app.GetDeviceState();
 
-        // Active states: Wi-Fi setup, speaking, listening, connecting
         if (state != kDeviceStateIdle) {
             if (state == kDeviceStateWifiConfiguring && display_) {
-                display_->SetStatus("Wi-Fi Setup");
                 display_->SetEmotion("curious");
-                display_->SetFooterText("Join Xiaozhi AP -> 192.168.4.1");
+                display_->SetEyeGaze(0, -3);
+                display_->SetStatus("Wi-Fi: Join Xiaozhi -> 192.168.4.1");
             } else if (state == kDeviceStateSpeaking && display_) {
                 display_->SetEmotion("happy");
             }
@@ -291,18 +585,40 @@ private:
             return;
         }
 
-        // Check offline sound spike reaction
-        if (last_sound_spike_us_ != handled_sound_spike_us_) {
-            handled_sound_spike_us_ = last_sound_spike_us_;
+        // Offline Pomodoro Focus Timer countdown (keeps device awake while focusing)
+        if (pomodoro_active_) {
             ResetIdleTimer();
-            if (display_) {
-                display_->SetEmotion("curious");
-                display_->SetFooterText("!? Heard something...");
+            if (pomodoro_remaining_sec_ > 0) {
+                pomodoro_remaining_sec_--;
+                if (display_) {
+                    char buf[32];
+                    snprintf(buf, sizeof(buf), "Focus %02d:%02d (2x stop)",
+                             pomodoro_remaining_sec_ / 60, pomodoro_remaining_sec_ % 60);
+                    display_->SetEmotion("focus");
+                    display_->SetStatus(buf);
+                }
+            } else {
+                pomodoro_active_ = false;
+                if (display_) {
+                    display_->SetEmotion("loving");
+                    display_->SetStatus("Focus complete! Take 5m break");
+                }
             }
             return;
         }
 
-        // Configure IST timezone for time-aware personality
+        // Offline sound spike reaction
+        if (last_sound_spike_us_ != handled_sound_spike_us_) {
+            handled_sound_spike_us_ = last_sound_spike_us_;
+            ResetIdleTimer();
+            if (display_) {
+                display_->SetEmotion("surprised");
+                display_->SetStatus("!? Heard something...");
+            }
+            return;
+        }
+
+        // Configure IST timezone
         setenv("TZ", "IST-5:30", 1);
         tzset();
         time_t now = time(nullptr);
@@ -316,7 +632,7 @@ private:
         if (idle_sec >= IDLE_DEEP_SLEEP_SEC) {
             ESP_LOGI(TAG, "Idle > 5m, entering deep sleep...");
             if (display_) {
-                display_->SetFooterText("Goodnight... press btn");
+                display_->SetStatus("Goodnight... press btn");
                 vTaskDelay(pdMS_TO_TICKS(500));
             }
             esp_lcd_panel_disp_on_off(panel_, false);
@@ -326,26 +642,26 @@ private:
             return;
         }
 
-        // 2 min+: Light sleep with Zzz + dim OLED
+        // 2 min+: Light sleep with curved eyelids + animated Zzz + dim OLED
         if (idle_sec >= IDLE_SLEEP_SEC) {
             if (idle_stage_ < 3) {
                 idle_stage_ = 3;
                 SetOledContrast(0x10);
                 if (display_) {
-                    display_->SetEmotion("sleepy");
-                    display_->SetFooterText("Zzz...");
+                    display_->SetEmotion("sleeping");
+                    display_->SetStatus("Zzz...");
                 }
             }
             return;
         }
 
-        // 1 min+: Yawning
+        // 1 min+: Yawning face (sleepy eyes + open oval mouth)
         if (idle_sec >= IDLE_YAWN_SEC) {
             if (idle_stage_ < 2) {
                 idle_stage_ = 2;
                 if (display_) {
-                    display_->SetEmotion("surprised");
-                    display_->SetFooterText("*yawn*");
+                    display_->SetEmotion("yawning");
+                    display_->SetStatus("*yawn*");
                 }
             }
             return;
@@ -357,33 +673,37 @@ private:
                 if (!night_mode_active_) {
                     night_mode_active_ = true;
                     SetOledContrast(0x08);
-                    GetAudioCodec()->SetOutputVolume(25);
+                    GetAudioCodec()->SetOutputVolume(30);
                 }
                 if (idle_sec < IDLE_LOOK_AROUND_SEC && display_) {
-                    display_->SetEmotion("sleepy");
-                    display_->SetFooterText("Quiet night mode...");
+                    display_->SetEmotion("sleeping");
+                    display_->SetStatus("Quiet night mode...");
                 }
                 return;
             } else if (night_mode_active_) {
                 night_mode_active_ = false;
                 SetOledContrast(0xCF);
+                GetAudioCodec()->SetOutputVolume(100);
             }
 
             if (t.tm_hour >= 6 && t.tm_hour < 10 && !morning_greeted_ && display_) {
                 morning_greeted_ = true;
                 display_->SetEmotion("happy");
-                display_->SetFooterText("Good morning!");
+                display_->SetStatus("Good morning!");
                 return;
             }
         }
 
-        // 30s - 59s: Look around every 4s
+        // 30s - 59s: Physically shift EMO blocks left, right, upper-right, center
         if (idle_sec >= IDLE_LOOK_AROUND_SEC) {
             idle_stage_ = 1;
-            if (idle_sec % 4 == 0 && display_) {
-                const char* glances[] = {"thinking", "curious", "wink", "happy"};
-                display_->SetEmotion(glances[(idle_sec / 4) % 4]);
-                display_->SetFooterText("Looking around...");
+            if (idle_sec % 3 == 0 && display_) {
+                const int dx[] = {-8, 8, 6, 0};
+                const int dy[] = {0, 0, -3, 0};
+                int step = (idle_sec / 3) % 4;
+                display_->SetEmotion("neutral");
+                display_->SetEyeGaze(dx[step], dy[step]);
+                display_->SetStatus("Looking around...");
             }
             return;
         }
@@ -394,12 +714,13 @@ private:
                 "*thinking about code*",
                 "*01101000 01101001*",
                 "*all systems cozy*",
-                "*ready when you are*"
+                "*2x click for focus*"
             };
             const char* moods[] = {"thinking", "wink", "happy", "curious"};
             uint32_t idx = esp_random() % 4;
+            display_->SetEyeGaze(0, 0);
             display_->SetEmotion(moods[idx]);
-            display_->SetFooterText(thoughts[idx]);
+            display_->SetStatus(thoughts[idx]);
         }
     }
 
@@ -422,13 +743,14 @@ public:
     MyC3PocketBoard() : boot_button_(BOOT_BUTTON_PIN) {
         InitializeDisplayI2c();
         InitializeSsd1306Display();
+        GetAudioCodec()->SetOutputVolume(100);  // Force max firmware volume on boot
         UpdateRelationshipMemory(true);
         InitializeButtons();
         InitializeIdleTimer();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-        static SoundAwareDuplexCodec audio_codec(
+        static BoostedSoundAwareCodec audio_codec(
             AUDIO_INPUT_SAMPLE_RATE,
             AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_BCLK_PIN,
