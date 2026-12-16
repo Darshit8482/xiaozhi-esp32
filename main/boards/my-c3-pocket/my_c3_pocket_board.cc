@@ -57,9 +57,8 @@ private:
 
 public:
     PocketOledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
-                      int width, int height, bool mirror_x, bool mirror_y,
-                      DisplayFonts fonts)
-        : OledDisplay(panel_io, panel, width, height, mirror_x, mirror_y, fonts) {
+                      int width, int height, bool mirror_x, bool mirror_y)
+        : OledDisplay(panel_io, panel, width, height, mirror_x, mirror_y) {
         DisplayLockGuard lock(this);
         lv_obj_t* screen = lv_screen_active();
 
@@ -198,7 +197,6 @@ private:
 
         esp_lcd_panel_dev_config_t panel_config = {
             .reset_gpio_num = GPIO_NUM_NC,
-            .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
             .bits_per_pixel = 1,
         };
         ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
@@ -206,11 +204,7 @@ private:
         ESP_ERROR_CHECK(esp_lcd_panel_init(panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
-        display_ = new PocketOledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, true, true, {
-            .text_font = &lv_font_montserrat_14,
-            .icon_font = &lv_font_montserrat_14,
-            .emoji_font = &lv_font_montserrat_14,
-        });
+        display_ = new PocketOledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, true, true);
     }
 
     void SetOledContrast(uint8_t contrast) {
