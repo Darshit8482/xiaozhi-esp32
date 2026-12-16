@@ -9,7 +9,10 @@
                 "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
                 "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\"",
                 "CONFIG_MBEDTLS_DYNAMIC_BUFFER=y",
-                "CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y"
+                "CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y",
+                "CONFIG_LV_FONT_MONTSERRAT_10=y",
+                "CONFIG_USE_AFE=y",
+                "CONFIG_USE_WAKE_WORD_DETECT=n"
             ]
         }
     ]
