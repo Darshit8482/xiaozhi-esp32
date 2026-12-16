@@ -313,15 +313,16 @@ public:
         RenderEyes();
     }
 
-    virtual void SetEmotion(const char* emotion) override {
+   virtual bool SetEmotion(const char* emotion) override {
         DisplayLockGuard lock(this);
-        if (!emotion) return;
+        if (!emotion) return false;
         current_mood_ = emotion;
         if (current_mood_ != "thinking" && current_mood_ != "curious") {
             eye_offset_x_ = 0;
             eye_offset_y_ = 0;
         }
         RenderEyes();
+        return true;
     }
 
     virtual void SetStatus(const char* status) override {
