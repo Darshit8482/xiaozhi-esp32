@@ -32,7 +32,10 @@ enum CompanionFace {
     FACE_SLEEPY,
     FACE_CONFUSED,
     FACE_WINK,
-    FACE_COOL
+    FACE_COOL,
+    FACE_SASSY,
+    FACE_YAWNING,
+    FACE_DEEPSLEEP
 };
 
 class CompanionOledDisplay : public OledDisplay {
@@ -71,6 +74,17 @@ public:
         return true;
     }
 
+    // Subtitle footer — called by the firmware whenever the AI speaks.
+    void SetChatMessage(const char* role, const char* content) override {
+        if (!footer_) return;
+        DisplayLockGuard lock(this);
+        if (!content || content[0] == '\0') {
+            lv_label_set_text(footer_, "");
+            return;
+        }
+        lv_label_set_text(footer_, content);
+    }
+
     void SetIdleFace(CompanionFace f) { idle_face_ = f; }
 
     void TickAnimation() {
@@ -78,13 +92,14 @@ public:
 
         auto state = Application::GetInstance().GetDeviceState();
 
-        // Keep native Xiaozhi text visible during boot, Wi-Fi setup, or OTA
+        // Boot / Wi-Fi / OTA: hide face + footer, let native text UI show.
         if (state == kDeviceStateStarting ||
             state == kDeviceStateWifiConfiguring ||
             state == kDeviceStateUpgrading) {
             if (!canvas_hidden_) {
                 DisplayLockGuard lock(this);
                 lv_obj_add_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
+                if (footer_) lv_obj_add_flag(footer_, LV_OBJ_FLAG_HIDDEN);
                 canvas_hidden_ = true;
             }
             return;
@@ -94,6 +109,10 @@ public:
         if (canvas_hidden_) {
             lv_obj_clear_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(canvas_);
+            if (footer_) {
+                lv_obj_clear_flag(footer_, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(footer_);
+            }
             canvas_hidden_ = false;
         }
 
@@ -106,27 +125,47 @@ public:
             active = idle_face_;
         }
 
-        RenderFace(active, (uint32_t)(esp_timer_get_time() / 1000ULL));
+        RenderFace(active, state, (uint32_t)(esp_timer_get_time() / 1000ULL));
     }
 
 private:
     lv_obj_t* canvas_ = nullptr;
+    lv_obj_t* footer_ = nullptr;
     bool canvas_hidden_ = true;
-    uint8_t cbuf_[LV_CANVAS_BUF_SIZE(128, 64, 1, 1)];
+    uint8_t cbuf_[LV_CANVAS_BUF_SIZE(FACE_CANVAS_W, FACE_CANVAS_H, 1, 1)];
     CompanionFace server_face_ = FACE_NEUTRAL;
     CompanionFace idle_face_ = FACE_NEUTRAL;
+
+    // ---------- Canvas + footer setup ----------
 
     void SetupFaceCanvas() {
         DisplayLockGuard lock(this);
         lv_obj_t* scr = lv_screen_active();
+
         canvas_ = lv_canvas_create(scr);
-        lv_canvas_set_buffer(canvas_, cbuf_, 128, 64, LV_COLOR_FORMAT_I1);
+        lv_canvas_set_buffer(canvas_, cbuf_, FACE_CANVAS_W, FACE_CANVAS_H,
+                             LV_COLOR_FORMAT_I1);
         lv_canvas_set_palette(canvas_, 0, lv_color_to_32(lv_color_black(), LV_OPA_COVER));
         lv_canvas_set_palette(canvas_, 1, lv_color_to_32(lv_color_white(), LV_OPA_COVER));
-        lv_obj_align(canvas_, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_set_pos(canvas_, 0, 0);
         lv_obj_add_flag(canvas_, LV_OBJ_FLAG_HIDDEN);
+
+        // Scrolling subtitle footer (bottom 12 px, outside the canvas).
+        footer_ = lv_label_create(scr);
+        lv_obj_set_size(footer_, 124, FOOTER_H);
+        lv_obj_set_pos(footer_, 2, FOOTER_Y);
+        lv_label_set_long_mode(footer_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_color(footer_, lv_color_white(), 0);
+        lv_obj_set_style_text_font(footer_, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_align(footer_, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_bg_opa(footer_, LV_OPA_TRANSP, 0);
+        lv_label_set_text(footer_, "");
+        lv_obj_add_flag(footer_, LV_OBJ_FLAG_HIDDEN);
+
         canvas_hidden_ = true;
     }
+
+    // ---------- Drawing helpers ----------
 
     void FillRect(int x, int y, int w, int h, int rad, uint8_t col) {
         lv_layer_t layer;
@@ -160,11 +199,41 @@ private:
         FillRect(cx - 14, cy + 2, 28, 12, 0, 0);
     }
 
-    void RenderFace(CompanionFace face, uint32_t t_ms) {
+    // ---------- Speaking mouth (drawn in canvas zone y=43..51) ----------
+
+    void DrawSpeakingMouth(uint32_t t_ms) {
+        // 6-frame open/close cycle (~25 ms per frame at 250 ms tick -> ~1.5 s cycle)
+        int phase = (int)((t_ms / 180) % 6);
+        int heights[6] = {2, 5, 8, 9, 8, 5};
+        int h = heights[phase];
+        int w = 26;
+        int x = (FACE_CANVAS_W - w) / 2;
+        int y = 44 + (8 - h) / 2;   // center inside 43..51
+        FillRect(x, y, w, h, h / 2, 1);
+        // Inner dark slit so it reads as an open mouth, not a blob
+        if (h >= 5) {
+            FillRect(x + 3, y + 1, w - 6, h - 2, (h - 2) / 2, 0);
+        }
+    }
+
+    void DrawListeningMouth() {
+        // Small round "O"
+        FillRect(56, 45, 16, 7, 3, 1);
+        FillRect(59, 47, 10, 3, 1, 0);
+    }
+
+    void DrawIdleMouth() {
+        // Flat line
+        FillRect(56, 48, 16, 2, 1, 1);
+    }
+
+    // ---------- Face renderer ----------
+
+    void RenderFace(CompanionFace face, DeviceState state, uint32_t t_ms) {
         lv_canvas_fill_bg(canvas_, lv_color_black(), LV_OPA_COVER);
 
         int lx = 42, rx = 86;
-        int ly = 32, ry = 32;
+        int ly = 26, ry = 26;      // eyes now sit in 0..42 zone
         int ew = 26, eh = 28;
         int rad = 7;
 
@@ -187,8 +256,19 @@ private:
             lx += scan; rx += scan;
             ly -= 6; ry -= 6;
             ew = 22; eh = 22;
+        } else if (face == FACE_SASSY) {
+            lx -= 4; rx += 4;
+            ly -= 4; ry -= 4;
+            eh = 18; ew = 24;
+        } else if (face == FACE_YAWNING) {
+            ly += 4; ry += 4;
+            eh = 10; ew = 26;
+        } else if (face == FACE_DEEPSLEEP) {
+            eh = 3; ew = 26;
+            ly += 8; ry += 8;
         }
 
+        // ---- Eyes ----
         if (face == FACE_LOVING || face == FACE_HAPPY) {
             DrawHappyArc(lx, ly);
             DrawHappyArc(rx, ry);
@@ -233,8 +313,34 @@ private:
                 }
                 int tearY = ry + 16 + ((t_ms / 140) % 8);
                 FillRect(rx + 6, tearY, 4, 5, 2, 1);
+            } else if (face == FACE_SASSY) {
+                FillRect(lx - 14, ly - 16, 28, 3, 1, 1);
+                FillRect(rx - 14, ry - 12, 28, 2, 1, 1);
             }
         }
+
+        // ---- Mouth (state-driven, overrides idle face mouth) ----
+        if (state == kDeviceStateSpeaking) {
+            DrawSpeakingMouth(t_ms);
+        } else if (state == kDeviceStateListening) {
+            DrawListeningMouth();
+        } else if (face == FACE_YAWNING) {
+            int open = (t_ms / 220) % 4;
+            int mh = (open == 3) ? 10 : 4 + open * 2;
+            FillRect(56, 44, 16, mh, mh / 2, 1);
+        } else if (face == FACE_DEEPSLEEP) {
+            FillRect(58, 48, 12, 2, 1, 1);
+            int zoff = (t_ms / 400) % 6;
+            DrawLine(102, 10 + zoff, 112, 10 + zoff, 2, 1);
+            DrawLine(112, 10 + zoff, 102, 18 + zoff, 2, 1);
+            DrawLine(102, 18 + zoff, 112, 18 + zoff, 2, 1);
+        } else if (face == FACE_SASSY) {
+            FillRect(56, 48, 16, 2, 1, 1);
+            FillRect(70, 46, 4, 4, 2, 1);
+        } else {
+            DrawIdleMouth();
+        }
+
         lv_obj_invalidate(canvas_);
     }
 };
@@ -246,7 +352,7 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     CompanionOledDisplay* display_ = nullptr;
     Button boot_button_;
-    uint32_t idle_ticks_ = 0;
+    uint32_t anim_tick_ = 0;
 
     void InitializeDisplayI2c() {
         i2c_master_bus_config_t bus_config = {};
@@ -282,13 +388,19 @@ private:
     }
 
     void InitializeButtons() {
-        boot_button_.OnClick([this]() {
+        boot_button_.OnPressDown([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
                 return;
             }
-            app.ToggleChatState();
+            app.StartListening();
+        });
+        boot_button_.OnPressUp([this]() {
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateListening) {
+                app.StopListening();
+            }
         });
         boot_button_.OnDoubleClick([this]() {
             EnterWifiConfigMode();
@@ -298,18 +410,46 @@ private:
         });
     }
 
+    void UpdateIdlePersonality(uint32_t elapsed_ms) {
+        uint32_t cycle = IDLE_PHASE_SASSY_MS + IDLE_PHASE_YAWN_MS +
+                         IDLE_PHASE_SLEEPY_MS + IDLE_PHASE_DEEPSLEEP_MS;
+        uint32_t t = elapsed_ms % cycle;
+
+        CompanionFace face;
+        if (t < IDLE_PHASE_SASSY_MS) {
+            face = FACE_SASSY;
+        } else if (t < IDLE_PHASE_SASSY_MS + IDLE_PHASE_YAWN_MS) {
+            face = FACE_YAWNING;
+        } else if (t < IDLE_PHASE_SASSY_MS + IDLE_PHASE_YAWN_MS + IDLE_PHASE_SLEEPY_MS) {
+            face = FACE_SLEEPY;
+        } else {
+            face = FACE_DEEPSLEEP;
+        }
+        display_->SetIdleFace(face);
+    }
+
     static void CompanionAnimTask(void* arg) {
         auto* self = static_cast<MyC3PocketBoard*>(arg);
+        uint32_t idle_start_ms = 0;
+        bool was_idle = false;
+
         while (true) {
-            self->idle_ticks_++;
-            uint32_t phase = (self->idle_ticks_ / 20) % 4;
-            if (phase == 0) self->display_->SetIdleFace(FACE_NEUTRAL);
-            else if (phase == 1) self->display_->SetIdleFace(FACE_ANGRY);
-            else if (phase == 2) self->display_->SetIdleFace(FACE_SLEEPY);
-            else self->display_->SetIdleFace(FACE_THINKING);
+            self->anim_tick_++;
+            auto state = Application::GetInstance().GetDeviceState();
+            uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+
+            if (state == kDeviceStateIdle) {
+                if (!was_idle) {
+                    idle_start_ms = now_ms;
+                    was_idle = true;
+                }
+                self->UpdateIdlePersonality(now_ms - idle_start_ms);
+            } else {
+                was_idle = false;
+            }
 
             self->display_->TickAnimation();
-            vTaskDelay(pdMS_TO_TICKS(250)); // Yields CPU 0 cleanly to IDLE & Wi-Fi
+            vTaskDelay(pdMS_TO_TICKS(250));
         }
     }
 
