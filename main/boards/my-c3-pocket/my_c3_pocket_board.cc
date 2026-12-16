@@ -1,11 +1,10 @@
 #include "wifi_board.h"
-#include "audio_codecs/no_audio_codec.h"
+#include "codecs/no_audio_codec.h"
 #include "display/oled_display.h"
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
 #include "config.h"
-#include "iot/thing_manager.h"
 
 #include <wifi_station.h>
 #include <esp_log.h>
@@ -24,7 +23,6 @@
 #include <cmath>
 #include <cstring>
 #include <string>
-#include <vector>
 
 #define TAG "MyC3PocketBoard"
 
@@ -48,7 +46,7 @@
 #define IDLE_SLEEP_SEC        120
 #define IDLE_DEEP_SLEEP_SEC   300
 
-// Sound Awareness Threshold (16-bit PCM RMS amplitude; tune between 800 - 2500 if needed)
+// Sound Awareness Threshold (16-bit PCM RMS amplitude)
 #define SOUND_SPIKE_RMS_THRESHOLD  1400
 
 // ============================================================================
@@ -130,7 +128,7 @@ public:
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateIdle) {
                 uint64_t sum_sq = 0;
-                for (int i = 0; i < read_samples; i += 4) {  // Subsample by 4 for minimal CPU load
+                for (int i = 0; i < read_samples; i += 4) {
                     int32_t s = dest[i];
                     sum_sq += (uint64_t)(s * s);
                 }
@@ -445,11 +443,6 @@ private:
         ESP_ERROR_CHECK(esp_timer_start_periodic(idle_timer_, 1000000));
     }
 
-    void InitializeIot() {
-        auto& thing_manager = iot::ThingManager::GetInstance();
-        thing_manager.AddThing(iot::CreateThing("Speaker"));
-    }
-
 public:
     MyC3PocketBoard() : boot_button_(BOOT_BUTTON_PIN) {
         InitializeDisplayI2c();
@@ -457,7 +450,6 @@ public:
         UpdateRelationshipMemory(true);
         InitializeButtons();
         InitializeIdleTimer();
-        InitializeIot();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
