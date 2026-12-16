@@ -27,4 +27,19 @@
 #define DISPLAY_MIRROR_X    true
 #define DISPLAY_MIRROR_Y    true
 
+// --- Face canvas / footer split ---
+// Canvas holds eyes + mouth (y = 0..51). The bottom 12 px is an LVGL label
+// for the scrolling subtitle, drawn outside the canvas so it survives the
+// per-frame canvas clear.
+#define FACE_CANVAS_W       128
+#define FACE_CANVAS_H       52
+#define FOOTER_Y            52
+#define FOOTER_H            12
+
+// --- Idle personality cycle (ms per phase) ---
+#define IDLE_PHASE_SASSY_MS     6000
+#define IDLE_PHASE_YAWN_MS      2500
+#define IDLE_PHASE_SLEEPY_MS    5000
+#define IDLE_PHASE_DEEPSLEEP_MS 8000
+
 #endif // _BOARD_CONFIG_H_
